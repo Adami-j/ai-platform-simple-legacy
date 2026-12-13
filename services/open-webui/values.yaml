@@ -1,0 +1,80 @@
+# Use the existing Ollama release, not the bundled backend.
+ollama:
+  enabled: false
+ollamaUrls:
+  - http://ollama.ollama.svc.cluster.local:11434
+pipelines:
+  enabled: false
+enableOpenaiApi: false
+
+replicaCount: 1
+websocket:
+  # A single replica can use the built-in manager without Redis.
+  manager: ""
+  redis:
+    enabled: false
+
+image:
+  tag: "v0.14.0-slim@sha256:a1f53f3eef2c36ea9881940691eeed6a99fea48288485b78a8d3eba860814a1e"
+
+# The slim image contains no seed data; an unmatched shell glob breaks the
+# chart's default copy command. Copy only if the image has a data directory.
+copyAppData:
+  command:
+    - sh
+    - -ec
+    - |
+      if [ -d /app/backend/data ]; then
+        cp -Rn /app/backend/data/. /tmp/app-data/
+      fi
+
+persistence:
+  enabled: true
+  storageClass: local-path
+  size: 2Gi
+  annotations:
+    helm.sh/resource-policy: keep
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+
+startupProbe:
+  httpGet:
+    path: /health
+    port: http
+  periodSeconds: 5
+  failureThreshold: 36
+readinessProbe:
+  httpGet:
+    path: /health/db
+    port: http
+  periodSeconds: 5
+
+ingress:
+  enabled: true
+  class: traefik
+  host: ollama.dev.localhost
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  # Traefik serves the workstation wildcard from its default TLSStore.
+  tls: false
+
+extraEnvVars:
+  - name: WEBUI_URL
+    value: https://ollama.dev.localhost
+  - name: CORS_ALLOW_ORIGIN
+    value: https://ollama.dev.localhost
+  - name: WEBUI_SESSION_COOKIE_SECURE
+    value: "true"
+  - name: WEBUI_SECRET_KEY_FILE
+    value: /app/backend/data/.webui_secret_key
+  # Open WebUI still allows the first local administrator to register.
+  - name: ENABLE_SIGNUP
+    value: "false"
+  - name: OFFLINE_MODE
+    value: "true"
