@@ -1,0 +1,57 @@
+global:
+  domain: argocd.dev.localhost
+
+crds:
+  install: true
+  keep: true
+
+configs:
+  params:
+    # Traefik terminates TLS; the Argo CD Service remains internal.
+    server.insecure: true
+
+controller:
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+
+repoServer:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+server:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    annotations:
+      traefik.ingress.kubernetes.io/router.entrypoints: websecure
+      traefik.ingress.kubernetes.io/router.tls: "true"
+    # Use Traefik's default TLSStore instead of referencing a Secret here.
+    tls: false
+
+redis:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+
+redis-ha:
+  enabled: false
+
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+applicationSet:
+  replicas: 0
