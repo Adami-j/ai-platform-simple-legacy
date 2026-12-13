@@ -12,15 +12,21 @@ runtime or claiming GPU resources.
 - Kubernetes administrator access for the initial Helm release and its CRDs.
   Run the workstation's `make doctor` from its own checkout if needed.
 - Access to GitHub, the Argo Helm repository and the image registries.
-  The public Git repository requires no credentials. For a fork, update both
-  repository URLs in [the GitOps seed](bootstrap/gitops.yaml).
+  A public Git source requires no credentials.
+
+**Git source compatibility:** this project repository currently uses SHA-256
+Git objects. Argo CD 3.6.6 cannot fetch it directly
+([upstream issue #19462](https://github.com/argoproj/argo-cd/issues/19462)).
+You can install Argo CD and validate HTTPS independently. To run the smoke
+application, publish [the smoke manifest](apps/smoke/configmap.yaml) at the
+same path in a Git repository using SHA-1, and set both repository URLs in
+[the GitOps seed](bootstrap/gitops.yaml) to that source. This does not require
+rewriting or converting the project repository.
 
 ## Bootstrap
 
 Run from the repository root in Bash. Set `context` to the intended K3s
-context; verify the node before installing. The GitOps seed tracks `main`, so
-the application manifests must be available on that branch before applying the
-seed.
+context; verify the node before installing.
 
 ```bash
 set -euo pipefail
@@ -46,16 +52,29 @@ helm upgrade --install argocd argo-cd \
 
 kubectl --context "$context" wait --for=condition=Established --timeout=60s \
   crd/applications.argoproj.io crd/appprojects.argoproj.io crd/applicationsets.argoproj.io
+kubectl --context "$context" apply --filename bootstrap/default-project.yaml
+```
+
+Apply the GitOps seed only once its source is compatible and contains
+`apps/smoke/configmap.yaml` on `main`. Check the configured source using
+`git ls-remote <repository-url> refs/heads/main`: expect a 40-character
+object ID for SHA-1. A 64-character ID indicates SHA-256 and is not supported
+by the pinned version.
+
+```bash
 kubectl --context "$context" apply --filename bootstrap/gitops.yaml
 ```
 
 Helm owns Argo CD; Argo CD owns the ConfigMap in `platform-smoke`. Argo CD
-does not manage its own release. The smoke project's scope is the platform
-repository and the ConfigMap kind in its dedicated namespace. The default
+does not manage its own release. The smoke project's scope is its configured
+Git source and the ConfigMap kind in its dedicated namespace. The default
 project cannot deploy anything. These project rules constrain syncs; the Helm
 installation still grants cluster-wide privileges to Argo CD service accounts.
 
 ## Verify
+
+After applying the GitOps seed, check the Application. The release, pod and
+HTTPS checks can also be run without the seed.
 
 ```bash
 helm status argocd --kube-context "$context" --namespace argocd
@@ -155,6 +174,7 @@ a separate read-only Argo CD repository credential before applying the seed.
 
 ```bash
 kubectl --context "$context" -n argocd delete application platform-smoke --ignore-not-found
+kubectl --context "$context" -n argocd delete appproject platform-smoke default --ignore-not-found
 kubectl --context "$context" delete namespace platform-smoke --ignore-not-found
 helm uninstall argocd --kube-context "$context" --namespace argocd --wait --timeout 5m
 ```

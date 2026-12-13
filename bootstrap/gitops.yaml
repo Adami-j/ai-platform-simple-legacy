@@ -6,20 +6,6 @@ metadata:
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: default
-  namespace: argocd
-spec:
-  description: Default project is not used by the platform.
-  sourceRepos: []
-  destinations: []
-  clusterResourceWhitelist: []
-  namespaceResourceBlacklist:
-    - group: '*'
-      kind: '*'
----
-apiVersion: argoproj.io/v1alpha1
-kind: AppProject
-metadata:
   name: platform-smoke
   namespace: argocd
 spec:
