@@ -4,6 +4,19 @@ A local Kubernetes platform for AI applications. The v0.1.0 foundation installs
 Argo CD and uses a ConfigMap to demonstrate GitOps without deploying an AI
 runtime or claiming GPU resources.
 
+## What the platform owns
+
+The workstation provisions Kubernetes, local HTTPS and GPU support. This
+repository reuses that infrastructure and provides GitOps deployment
+conventions and optional shared services. It does not choose an application's
+database, vector store, inference engine, model or provider.
+
+Each application declares and configures its dependencies in its own
+repository. It may deploy its own service, connect to an external provider,
+or opt into a shared service. For example, a future local Ollama instance and
+its UI would be optional, not part of the baseline or a required inference
+endpoint.
+
 ## Prerequisites
 
 - [AI Workstation Simple v1.3.0](https://github.com/Adami-j/ai-workstation-simple/tree/v1.3.0)
@@ -72,6 +85,36 @@ branch, verify the live value and synced Git revision in Argo CD, then revert
 the commit and verify the original value comes back. An Argo CD hard refresh
 can shorten the wait for Git polling. Prefer a Git revert to a UI rollback
 because auto-sync tracks the branch. Automated pruning is disabled.
+
+## Onboard an independent application
+
+1. In the application repository, publish the Kubernetes manifests on a
+   branch Argo CD can read. A small HTTP app can start with a Deployment and
+   a ClusterIP Service in a `deploy/` directory. Add dependencies, secret
+   references and GPU requests only if the application needs them.
+2. Use [the smoke seed](bootstrap/gitops.yaml) as a structural example, not
+   as a manifest to overwrite. Declare a dedicated namespace, an AppProject
+   limited to the application's repository and namespace, and an Application
+   pointing to its deployment path. Allow only the resource kinds the
+   application deploys. The smoke target in the Makefile remains separate.
+3. Apply the onboarding manifests to the intended cluster. Confirm the
+   Application is `Synced` and `Healthy`, that its synced revision matches
+   the Git commit, and that its endpoint responds. For removal, delete the
+   Application first; remove its namespace only when its workloads and data
+   are no longer needed.
+
+Argo CD needs a reachable Git source even when the application is developed
+locally. A temporary SHA-1 repository can validate onboarding without a
+GitHub publication; it is not a permanent source or a reason to run a Git
+server as part of the platform.
+
+## Optional services
+
+- [Ollama](services/ollama/README.md): local inference with the workstation's
+  NVIDIA GPU. Separate Helm release, no default model and no dependency for
+  applications that use a different inference provider.
+- [Open WebUI](services/open-webui/README.md): optional browser interface to
+  Ollama at `https://ollama.dev.localhost`, installed and removed separately.
 
 ## Secrets
 

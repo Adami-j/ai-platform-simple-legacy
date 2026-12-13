@@ -12,8 +12,14 @@ chart = argo-cd --repo https://argoproj.github.io/argo-helm --version 10.20.9
 values = --namespace argocd --values bootstrap/argocd/values.yaml
 crds = crd/applications.argoproj.io crd/appprojects.argoproj.io crd/applicationsets.argoproj.io
 seed = bootstrap/gitops.yaml
+ollama_chart = ollama --repo https://helm.otwld.com --version 1.97.0
+ollama_values = --namespace ollama --values services/ollama/values.yaml
+webui_chart = open-webui --repo https://helm.openwebui.com --version 19.0.0
+webui_values = --namespace open-webui --values services/open-webui/values.yaml
 
 .PHONY: help require-context preflight render install verify admin-password smoke smoke-check smoke-drift smoke-remove uninstall
+.PHONY: ollama-render ollama-install ollama-status ollama-start ollama-stop ollama-remove
+.PHONY: webui-render webui-install webui-verify webui-remove
 
 help:
 	@printf '%s\n' \
@@ -26,7 +32,17 @@ help:
 	  'make smoke-check CONTEXT=default  Wait for synchronization and read the ConfigMap' \
 	  'make smoke-drift CONTEXT=default  Change the test ConfigMap and verify self-healing' \
 	  'make smoke-remove CONTEXT=default Remove the smoke app and its namespace' \
-	  'make uninstall CONTEXT=default    Remove Argo CD and the smoke app; retain CRDs'
+	  'make uninstall CONTEXT=default    Remove Argo CD and the smoke app; retain CRDs' \
+	  'make ollama-render                Render the optional Ollama chart' \
+	  'make ollama-install CONTEXT=default Install or upgrade the GPU service' \
+	  'make ollama-status CONTEXT=default  Inspect Ollama, its disk and its API when running' \
+	  'make ollama-start CONTEXT=default   Start Ollama and claim the GPU' \
+	  'make ollama-stop CONTEXT=default    Stop Ollama and keep downloaded models' \
+	  'make ollama-remove CONTEXT=default  Uninstall Ollama and delete downloaded models' \
+	  'make webui-render                  Render the optional Open WebUI chart' \
+	  'make webui-install CONTEXT=default  Install or upgrade Open WebUI' \
+	  'make webui-verify CONTEXT=default   Check Open WebUI over local HTTPS' \
+	  'make webui-remove CONTEXT=default   Uninstall only Open WebUI'
 
 require-context:
 	@test -n "$(CONTEXT)" || { echo 'Set CONTEXT to the intended Kubernetes context.' >&2; exit 1; }
@@ -94,3 +110,48 @@ smoke-remove: require-context
 uninstall: smoke-remove
 	$(kubectl) -n argocd delete appproject default --ignore-not-found
 	$(helm) uninstall argocd --namespace argocd --wait --timeout 5m
+
+ollama-render:
+	@helm template ollama $(ollama_chart) $(ollama_values) --kube-version "$(KUBE_VERSION)"
+
+ollama-install: require-context
+	$(kubectl) get runtimeclass nvidia
+	$(helm) upgrade --install ollama $(ollama_chart) $(ollama_values) --create-namespace --wait --timeout 8m
+
+ollama-status: require-context
+	$(kubectl) -n ollama get deployment/ollama service/ollama pvc/ollama
+	@if [[ "$$($(kubectl) -n ollama get deployment/ollama -o jsonpath='{.spec.replicas}')" == 0 ]]; then \
+	  echo 'Ollama is stopped.'; \
+	else \
+	  $(kubectl) get --raw /api/v1/namespaces/ollama/services/http:ollama:http/proxy/api/version; \
+	  printf '\n'; \
+	  $(kubectl) get --raw /api/v1/namespaces/ollama/services/http:ollama:http/proxy/api/tags; \
+	  printf '\n'; \
+	fi
+
+ollama-start: require-context
+	$(kubectl) -n ollama scale deployment/ollama --replicas=1
+	$(kubectl) -n ollama rollout status deployment/ollama --timeout=8m
+
+ollama-stop: require-context
+	$(kubectl) -n ollama scale deployment/ollama --replicas=0
+	$(kubectl) -n ollama rollout status deployment/ollama --timeout=3m
+	$(kubectl) -n ollama wait --for=delete pod --selector=app.kubernetes.io/instance=ollama --timeout=3m
+
+ollama-remove: require-context
+	$(helm) uninstall ollama --namespace ollama --wait --timeout 5m
+
+webui-render:
+	@helm template open-webui $(webui_chart) $(webui_values) --kube-version "$(KUBE_VERSION)"
+
+webui-install: require-context
+	$(helm) upgrade --install open-webui $(webui_chart) $(webui_values) --create-namespace --wait --timeout 8m
+
+webui-verify: require-context
+	$(kubectl) -n open-webui rollout status statefulset/open-webui --timeout=90s
+	curl --fail --silent --show-error --noproxy '*' --max-time 10 --cacert "$(CA_CERT)" \
+	  --resolve ollama.dev.localhost:443:127.0.0.1 --output /dev/null \
+	  --write-out 'Open WebUI HTTPS %{http_code}\n' https://ollama.dev.localhost/health/db
+
+webui-remove: require-context
+	$(helm) uninstall open-webui --namespace open-webui --wait --timeout 5m
