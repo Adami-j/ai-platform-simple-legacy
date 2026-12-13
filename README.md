@@ -120,7 +120,7 @@ To confirm self-healing, change only the disposable ConfigMap:
 
 ```bash
 kubectl --context "$context" -n platform-smoke patch configmap platform-smoke \
-  --type merge -p '{"data":{"message":"temporary drift"}}'
+  --type json -p '[{"op":"replace","path":"/data/message","value":"temporary drift"}]'
 kubectl --context "$context" -n platform-smoke wait configmap/platform-smoke \
   --for=jsonpath='{.data.message}'='GitOps is working.' --timeout=2m
 ```
