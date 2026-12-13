@@ -25,105 +25,47 @@ rewriting or converting the project repository.
 
 ## Bootstrap
 
-Run from the repository root in Bash. Set `context` to the intended K3s
-context; verify the node before installing.
+Run from the repository root with GNU Make. Replace `default` with the
+intended Kubernetes context. Run `make help` for the available targets.
 
 ```bash
-set -euo pipefail
-context=default
-kubectl --context "$context" get nodes
-helm list --kube-context "$context" --all-namespaces
-kubectl --context "$context" get crd \
-  applications.argoproj.io appprojects.argoproj.io applicationsets.argoproj.io \
-  --ignore-not-found
+make preflight CONTEXT=default
+make install CONTEXT=default
+make verify CONTEXT=default
 ```
 
-For a fresh install, stop if another Argo CD release or its CRDs already
-exist. On a rerun, use the same release and namespace. After a previous
-uninstall, the Helm-owned CRDs may still exist; inspect their
-`meta.helm.sh/release-name` and `meta.helm.sh/release-namespace` annotations
-before reusing them.
+Check the node and Helm releases in the preflight output before installing.
+Do not install over another Argo CD deployment. The install target checks CRD
+ownership, installs or upgrades the pinned chart, and locks the default
+Argo CD project. Helm owns the release; Argo CD does not manage itself.
+
+Expect a deployed release, four ready workloads and HTTP 200 on
+[Argo CD](https://argocd.dev.localhost) with certificate verification enabled.
+Traefik terminates TLS using the workstation's default TLSStore. No PVC or
+GPU is requested. The initial requests sum to 325m CPU and 576 MiB RAM. For
+live metrics, run `kubectl --context default -n argocd top pods` after startup.
+
+Run `make admin-password CONTEXT=default` only in a private terminal. Sign in
+as `admin`, change the password, then delete `argocd-initial-admin-secret`.
+Do not copy the password into Git or logs.
+
+## GitOps smoke test
+
+After configuring a compatible Git source as described above, run:
 
 ```bash
-helm upgrade --install argocd argo-cd \
-  --repo https://argoproj.github.io/argo-helm --version 10.20.9 \
-  --kube-context "$context" --namespace argocd --create-namespace \
-  --values bootstrap/argocd/values.yaml --wait --timeout 5m
-
-kubectl --context "$context" wait --for=condition=Established --timeout=60s \
-  crd/applications.argoproj.io crd/appprojects.argoproj.io crd/applicationsets.argoproj.io
-kubectl --context "$context" apply --filename bootstrap/default-project.yaml
+make smoke CONTEXT=default
+make smoke-check CONTEXT=default
+make smoke-drift CONTEXT=default
 ```
 
-Apply the GitOps seed only once its source is compatible and contains
-`apps/smoke/configmap.yaml` on `main`. Check the configured source using
-`git ls-remote <repository-url> refs/heads/main`: expect a 40-character
-object ID for SHA-1. A 64-character ID indicates SHA-256 and is not supported
-by the pinned version.
+The smoke target checks the branch configured in the seed before applying it
+and rejects SHA-256. The project allows only ConfigMaps in its dedicated
+namespace. These project rules constrain syncs; the Helm release still grants
+cluster-wide privileges to Argo CD service accounts.
 
-```bash
-kubectl --context "$context" apply --filename bootstrap/gitops.yaml
-```
-
-Helm owns Argo CD; Argo CD owns the ConfigMap in `platform-smoke`. Argo CD
-does not manage its own release. The smoke project's scope is its configured
-Git source and the ConfigMap kind in its dedicated namespace. The default
-project cannot deploy anything. These project rules constrain syncs; the Helm
-installation still grants cluster-wide privileges to Argo CD service accounts.
-
-## Verify
-
-After applying the GitOps seed, check the Application. The release, pod and
-HTTPS checks can also be run without the seed.
-
-```bash
-helm status argocd --kube-context "$context" --namespace argocd
-kubectl --context "$context" -n argocd get pods
-kubectl --context "$context" -n argocd wait application/platform-smoke \
-  --for=jsonpath='{.status.sync.status}'=Synced \
-  --for=jsonpath='{.status.health.status}'=Healthy --timeout=5m
-kubectl --context "$context" -n platform-smoke get configmap platform-smoke \
-  -o jsonpath='{.data.message}{"\n"}'
-kubectl --context "$context" -n argocd top pods
-```
-
-Expect a deployed release, four running pods (API, application controller,
-repo-server and Redis), and `GitOps is working.` The initial requests sum to
-325m CPU and 576 MiB RAM. Metrics can take a minute to appear after startup.
-No PVC or GPU is requested.
-
-```bash
-curl --fail --silent --show-error --noproxy '*' \
-  --cacert "$HOME/.local/share/ai-workstation/pki/rootCA.pem" \
-  --resolve argocd.dev.localhost:443:127.0.0.1 \
-  --output /dev/null --write-out 'Argo CD HTTPS %{http_code}\n' \
-  https://argocd.dev.localhost/
-```
-
-Expect HTTP 200 without bypassing certificate verification. Open
-[Argo CD](https://argocd.dev.localhost) in your browser. Traefik terminates TLS
-using the workstation's default TLSStore; the Argo CD backend uses HTTP on an
-internal ClusterIP. Keep the workstation's loopback-only exposure.
-
-Retrieve the bootstrap password in a private terminal:
-
-```bash
-kubectl --context "$context" -n argocd get secret argocd-initial-admin-secret \
-  -o jsonpath='{.data.password}' | base64 --decode
-printf '\n'
-```
-
-Sign in as `admin`, change the password, then delete
-`argocd-initial-admin-secret`. Do not copy the password into Git or logs.
-
-To confirm self-healing, change only the disposable ConfigMap:
-
-```bash
-kubectl --context "$context" -n platform-smoke patch configmap platform-smoke \
-  --type json -p '[{"op":"replace","path":"/data/message","value":"temporary drift"}]'
-kubectl --context "$context" -n platform-smoke wait configmap/platform-smoke \
-  --for=jsonpath='{.data.message}'='GitOps is working.' --timeout=2m
-```
+Expect `Synced`, `Healthy`, and the message `GitOps is working.` The drift
+test edits only the disposable ConfigMap and waits for Argo CD to restore it.
 
 For a Git-based test, publish a harmless change to the message on the tracked
 branch, verify the live value and synced Git revision in Argo CD, then revert
@@ -136,9 +78,11 @@ because auto-sync tracks the branch. Automated pruning is disabled.
 Copy [the SOPS example](.sops.yaml.example) to `.sops.yaml` and replace the
 placeholder with your public age recipient. Keep the private key and its
 backup outside this repository. For a disposable test, first configure SOPS
-with that recipient, then run:
+with that recipient, then run from Bash (set the intended context):
 
 ```bash
+set -euo pipefail
+context=default
 mkdir -p secrets
 encrypted=secrets/platform-secret-smoke.enc.yaml
 kubectl --context "$context" -n platform-smoke create secret generic platform-secret-smoke \
@@ -162,22 +106,15 @@ a separate read-only Argo CD repository credential before applying the seed.
 
 - **Upgrade Argo CD:** review the [chart](https://github.com/argoproj/argo-helm/tree/argo-cd-10.20.9/charts/argo-cd)
   and [Kubernetes compatibility matrix](https://github.com/argoproj/argo-cd/blob/v3.6.6/docs/operator-manual/tested-kubernetes-versions.md),
-  update the pinned chart version, inspect `helm template` output and review
-  CRD changes before rerunning Helm. This does not require Argo CD to be up.
+  update the chart version in the [Makefile](Makefile), inspect `make render`
+  output and review CRD changes before rerunning `make install`. This does not require Argo CD to be up.
   If a release upgrade fails, inspect `helm history`. Use `helm rollback`
   only after checking whether the previous version can use the current CRDs.
-- **Remove the smoke app:** delete its Application first, then its dedicated
-  namespace. The Application deliberately has no cascading deletion finalizer.
-- **Uninstall Argo CD:** run the commands below only after confirming the
-  namespaces belong to this platform. The chart keeps its CRDs; deleting a
-  CRD is separate and also deletes custom resources of that kind cluster-wide.
-
-```bash
-kubectl --context "$context" -n argocd delete application platform-smoke --ignore-not-found
-kubectl --context "$context" -n argocd delete appproject platform-smoke default --ignore-not-found
-kubectl --context "$context" delete namespace platform-smoke --ignore-not-found
-helm uninstall argocd --kube-context "$context" --namespace argocd --wait --timeout 5m
-```
+- **Remove only the smoke app:** `make smoke-remove CONTEXT=default` deletes
+  its Application, AppProject and dedicated namespace.
+- **Uninstall the foundation:** `make uninstall CONTEXT=default` also removes
+  Argo CD. Confirm the namespaces belong to this platform before running it.
+  The chart retains CRDs; deleting a CRD also deletes its resources cluster-wide.
 
 This leaves Traefik, its TLS Secret, Headlamp, the GPU plugin and storage
 classes untouched. Helm may leave the `argocd` namespace; remove it only
